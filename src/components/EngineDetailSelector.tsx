@@ -1,12 +1,10 @@
 import React from 'react';
 import { TargetEngine, DetailLevel } from '../types';
-import { Sparkles, Sliders, Layers, Cpu } from 'lucide-react';
 
 interface EngineOption {
   id: TargetEngine;
   name: string;
-  badge: string;
-  description: string;
+  shortName: string;
   syntaxNote: string;
 }
 
@@ -14,45 +12,45 @@ const ENGINES: EngineOption[] = [
   {
     id: 'general',
     name: 'Universal',
-    badge: 'Standard',
-    description: 'Clean visual structure portable across all modern AI generators.',
-    syntaxNote: 'Agnostic clauses, no proprietary tags',
+    shortName: 'Universal',
+    syntaxNote: 'Clean engine-agnostic descriptors portable to any model.',
   },
   {
     id: 'midjourney',
     name: 'Midjourney v7',
-    badge: 'Parameters',
-    description: 'Formatted with cinematic descriptors and parameter flags (--ar, --v 7, --style raw).',
-    syntaxNote: 'Appends --ar & style flags automatically',
+    shortName: 'Midjourney',
+    syntaxNote: 'Structured descriptors with --ar, --v 7, and --style raw flags.',
   },
   {
     id: 'flux',
     name: 'FLUX 1.1 Pro',
-    badge: 'Natural Lang',
-    description: 'Natural language photographic art direction specifying lens look and lighting physics.',
-    syntaxNote: 'Detailed prose, no parameter flags',
+    shortName: 'FLUX 1.1',
+    syntaxNote: 'Rich natural-language photography direction without parameter flags.',
   },
   {
     id: 'stable_diffusion',
     name: 'SD 3.5 Large',
-    badge: 'Positive + Neg',
-    description: 'Structured descriptive clauses, camera specifications, and dedicated negative prompt.',
-    syntaxNote: 'Weighted clauses & negative tags',
+    shortName: 'SD 3.5',
+    syntaxNote: 'Precision clauses paired with a tailored negative prompt.',
   },
   {
     id: 'dalle3',
     name: 'DALL-E 3',
-    badge: 'Prose',
-    description: 'Expressive descriptive paragraphs focusing on composition and ambiance.',
-    syntaxNote: 'Fluid natural descriptions',
+    shortName: 'DALL-E 3',
+    syntaxNote: 'Fluid prose focusing on composition, story, and atmosphere.',
   },
   {
     id: 'imagen',
     name: 'Gemini / Imagen',
-    badge: 'Precision',
-    description: 'High-clarity visual descriptions with spatial grounding and photorealism.',
-    syntaxNote: 'Clean spatial descriptors',
+    shortName: 'Imagen',
+    syntaxNote: 'High-clarity spatial grounding and realistic surface descriptions.',
   },
+];
+
+const DETAIL_LEVELS: { id: DetailLevel; label: string; hint: string }[] = [
+  { id: 'simple', label: 'Simple', hint: 'Concise 1–2 sentences' },
+  { id: 'detailed', label: 'Detailed', hint: 'Balanced 3–4 sentences' },
+  { id: 'professional', label: 'Professional', hint: 'Full optical & texture spec' },
 ];
 
 interface EngineDetailSelectorProps {
@@ -70,21 +68,23 @@ export const EngineDetailSelector: React.FC<EngineDetailSelectorProps> = ({
   onSelectDetail,
   disabled = false,
 }) => {
+  const activeEngine = ENGINES.find((e) => e.id === selectedEngine) || ENGINES[0];
+  const activeDetail = DETAIL_LEVELS.find((d) => d.id === selectedDetail) || DETAIL_LEVELS[1];
+
   return (
-    <div id="engine-detail-controls" className="w-full space-y-4">
-      {/* Target AI Engine Selection */}
+    <div id="engine-detail-controls" className="w-full space-y-5">
+      {/* Target Engine */}
       <div>
-        <div className="flex items-center justify-between mb-2">
-          <label className="text-xs font-semibold text-neutral-900 uppercase tracking-wider flex items-center gap-1.5">
-            <Cpu className="w-3.5 h-3.5 text-neutral-700" />
-            <span>Target AI Engine</span>
+        <div className="flex items-baseline justify-between gap-2 mb-2.5">
+          <label className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            Target engine
           </label>
-          <span className="text-[11px] font-mono text-neutral-500">
-            Adapts prompt syntax & parameters
+          <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+            {activeEngine.name}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
           {ENGINES.map((eng) => {
             const isSelected = selectedEngine === eng.id;
             return (
@@ -94,95 +94,57 @@ export const EngineDetailSelector: React.FC<EngineDetailSelectorProps> = ({
                 id={`target-engine-${eng.id}`}
                 disabled={disabled}
                 onClick={() => onSelectEngine(eng.id)}
-                className={`p-2.5 rounded-xl border text-left transition-all relative flex flex-col justify-between ${
+                className={`h-10 px-3 rounded-lg text-xs font-medium text-left transition-all border whitespace-nowrap truncate ${
                   isSelected
-                    ? 'border-neutral-900 bg-neutral-900 text-white shadow-xs'
-                    : 'border-neutral-200 bg-white text-neutral-900 hover:border-neutral-300 hover:bg-neutral-50'
+                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100 font-semibold'
+                    : 'bg-white dark:bg-zinc-900/70 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-950 dark:hover:text-white'
                 } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-1 mb-1">
-                    <span className="font-semibold text-xs leading-tight">
-                      {eng.name}
-                    </span>
-                  </div>
-                  <p
-                    className={`text-[10px] leading-snug line-clamp-2 ${
-                      isSelected ? 'text-neutral-300' : 'text-neutral-500'
-                    }`}
-                  >
-                    {eng.description}
-                  </p>
-                </div>
-                <div className="mt-2 pt-1 border-t border-white/10">
-                  <span
-                    className={`text-[9px] font-mono block truncate ${
-                      isSelected ? 'text-neutral-400' : 'text-neutral-400'
-                    }`}
-                  >
-                    {eng.syntaxNote}
-                  </span>
-                </div>
+                {eng.name}
               </button>
             );
           })}
         </div>
+
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-2 leading-relaxed">
+          {activeEngine.syntaxNote}
+        </p>
       </div>
 
-      {/* Detail Level Selector */}
+      {/* Detail Depth Segmented Control */}
       <div>
-        <div className="flex items-center justify-between mb-2">
-          <label className="text-xs font-semibold text-neutral-900 uppercase tracking-wider flex items-center gap-1.5">
-            <Sliders className="w-3.5 h-3.5 text-neutral-700" />
-            <span>Detail Level</span>
+        <div className="flex items-baseline justify-between gap-2 mb-2.5">
+          <label className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            Detail depth
           </label>
-          <span className="text-[11px] font-mono text-neutral-500">
-            Prompt depth and token density
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            {activeDetail.hint}
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          {(
-            [
-              {
-                id: 'simple',
-                label: 'Simple',
-                desc: '1-2 concise sentences focusing on core subject and main lighting.',
-              },
-              {
-                id: 'detailed',
-                label: 'Detailed',
-                desc: 'Balanced 3-4 sentences covering subject, composition, environment, and textures.',
-              },
-              {
-                id: 'professional',
-                label: 'Professional',
-                desc: 'High-fidelity technical art direction with estimated optics, angles, and finishes.',
-              },
-            ] as const
-          ).map((lvl) => {
+        <div
+          role="radiogroup"
+          aria-label="Prompt detail depth"
+          className="grid grid-cols-3 p-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-800/80 gap-1"
+        >
+          {DETAIL_LEVELS.map((lvl) => {
             const isSelected = selectedDetail === lvl.id;
             return (
               <button
                 key={lvl.id}
                 type="button"
+                role="radio"
+                aria-checked={isSelected}
                 id={`detail-level-${lvl.id}`}
                 disabled={disabled}
                 onClick={() => onSelectDetail(lvl.id)}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
+                className={`h-9 px-3 rounded-lg text-xs font-medium transition-all whitespace-nowrap ${
                   isSelected
-                    ? 'border-neutral-900 bg-neutral-900 text-white shadow-xs'
-                    : 'border-neutral-200 bg-white text-neutral-900 hover:border-neutral-300 hover:bg-neutral-50'
+                    ? 'bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-2xs font-semibold'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
-                <div className="font-semibold text-xs mb-0.5">{lvl.label}</div>
-                <p
-                  className={`text-[10px] leading-relaxed ${
-                    isSelected ? 'text-neutral-300' : 'text-neutral-500'
-                  }`}
-                >
-                  {lvl.desc}
-                </p>
+                {lvl.label}
               </button>
             );
           })}

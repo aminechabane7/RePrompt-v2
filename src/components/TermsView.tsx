@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, FileText, CheckCircle, AlertTriangle, ShieldCheck, Mail, ArrowRight } from 'lucide-react';
+import { ArrowLeft, FileText } from 'lucide-react';
 import { PageRoute } from '../types';
 
 interface TermsViewProps {
@@ -7,17 +7,9 @@ interface TermsViewProps {
   onNavigate?: (page: PageRoute) => void;
 }
 
-export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
-  const handleNav = (page: PageRoute) => {
-    if (onNavigate) {
-      onNavigate(page);
-    } else {
-      onBack();
-    }
-  };
-
+export const TermsView: React.FC<TermsViewProps> = ({ onBack }) => {
   return (
-    <div id="terms-page" className="max-w-3xl mx-auto px-4 py-8 sm:py-12">
+    <div id="terms-page" className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
       {/* Back button */}
       <a
         href="/"
@@ -26,7 +18,7 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
           e.preventDefault();
           onBack();
         }}
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-600 hover:text-neutral-900 mb-8 transition-colors"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-50 mb-8 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:focus-visible:ring-zinc-600 rounded-md"
       >
         <ArrowLeft className="w-4 h-4" />
         <span>Back to Generator</span>
@@ -34,22 +26,22 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
 
       {/* Header */}
       <div className="mb-10">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-neutral-100 text-neutral-800 text-xs font-medium mb-3 border border-neutral-200">
-          <FileText className="w-3.5 h-3.5 text-neutral-700" />
-          <span>Usage Agreement</span>
+        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-2">
+          <FileText className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
+          <span>Usage agreement</span>
         </div>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-neutral-900 tracking-tight mb-4">
+        <h1 className="text-3xl sm:text-4xl font-bold text-zinc-950 dark:text-zinc-50 tracking-tight mb-4 text-balance">
           Terms of Use
         </h1>
-        <p className="text-base text-neutral-600 leading-relaxed">
+        <p className="text-base text-zinc-600 dark:text-zinc-400 leading-relaxed">
           Please review the terms and responsibilities governing use of RePrompt, an AI-powered visual reverse-engineering and prompt generation utility.
         </p>
       </div>
 
       {/* Terms Content Sections */}
-      <div className="space-y-6 text-sm text-neutral-700 leading-relaxed mb-12">
-        <section className="p-5 rounded-2xl border border-neutral-200 bg-white">
-          <h2 className="text-base font-bold text-neutral-900 mb-2">
+      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 divide-y divide-zinc-200/80 dark:divide-zinc-800 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed mb-8">
+        <section className="p-5 sm:p-6">
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-2">
             1. Service Purpose & Scope
           </h2>
           <p>
@@ -57,14 +49,14 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
           </p>
         </section>
 
-        <section className="p-5 rounded-2xl border border-neutral-200 bg-white">
-          <h2 className="text-base font-bold text-neutral-900 mb-2">
+        <section className="p-5 sm:p-6">
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-2">
             2. User Responsibilities & Acceptable Use
           </h2>
           <p className="mb-2">
             You agree not to upload content or use the service for:
           </p>
-          <ul className="list-disc pl-5 space-y-1 text-neutral-600">
+          <ul className="list-disc pl-5 space-y-1 text-zinc-600 dark:text-zinc-400">
             <li>Any unlawful, defamatory, harassing, or sexually explicit content involving minors.</li>
             <li>Images infringing on third-party intellectual property or privacy rights without authorization.</li>
             <li>Automated abuse, Denial-of-Service attacks, or attempting to circumvent server rate limits.</li>
@@ -72,8 +64,8 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
           </ul>
         </section>
 
-        <section className="p-5 rounded-2xl border border-neutral-200 bg-white">
-          <h2 className="text-base font-bold text-neutral-900 mb-2">
+        <section className="p-5 sm:p-6">
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-2">
             3. AI Output Limitations
           </h2>
           <p>
@@ -81,8 +73,8 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
           </p>
         </section>
 
-        <section className="p-5 rounded-2xl border border-neutral-200 bg-white">
-          <h2 className="text-base font-bold text-neutral-900 mb-2">
+        <section className="p-5 sm:p-6">
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-2">
             4. Intellectual Property
           </h2>
           <p>
@@ -90,8 +82,8 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
           </p>
         </section>
 
-        <section className="p-5 rounded-2xl border border-neutral-200 bg-white">
-          <h2 className="text-base font-bold text-neutral-900 mb-2">
+        <section className="p-5 sm:p-6">
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-2">
             5. Service Availability & Rate Limits
           </h2>
           <p>
@@ -99,8 +91,8 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
           </p>
         </section>
 
-        <section className="p-5 rounded-2xl border border-neutral-200 bg-white">
-          <h2 className="text-base font-bold text-neutral-900 mb-2">
+        <section className="p-5 sm:p-6">
+          <h2 className="text-base font-semibold text-zinc-950 dark:text-zinc-100 mb-2">
             6. Limitation of Liability
           </h2>
           <p>
@@ -110,9 +102,9 @@ export const TermsView: React.FC<TermsViewProps> = ({ onBack, onNavigate }) => {
       </div>
 
       {/* Contact & Footer notice */}
-      <div className="p-4 rounded-xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-500 font-mono">
-        Last updated: October 2026 • RePrompt Terms of Service
-      </div>
+      <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums px-1">
+        Last updated: October 2026 · RePrompt Terms of Service
+      </p>
     </div>
   );
 };

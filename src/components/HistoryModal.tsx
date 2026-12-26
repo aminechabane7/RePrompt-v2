@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { PromptHistoryItem } from '../types';
-import { X, Trash2, Copy, Check, Clock, Sparkles, Loader2, AlertCircle } from 'lucide-react';
+import { X, Trash2, Copy, Check, Clock, Search, Download } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import { useAuth } from '../lib/AuthContext';
+import { triggerFileDownload } from '../lib/promptFormatter';
+import { useToast } from './Toast';
 
 interface HistoryModalProps {
   isOpen: boolean;
@@ -11,23 +13,27 @@ interface HistoryModalProps {
   onOpenAuthModal?: () => void;
 }
 
+const ENGINE_FILTERS = ['all', 'midjourney', 'flux', 'stable_diffusion', 'dalle3', 'imagen', 'general'] as const;
+
 export const HistoryModal: React.FC<HistoryModalProps> = ({
   isOpen,
   onClose,
   onSelectPrompt,
   onOpenAuthModal,
 }) => {
-  const { user, session } = useAuth();
+  const { user } = useAuth();
+  const { showToast } = useToast();
   const [history, setHistory] = useState<PromptHistoryItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [engineFilter, setEngineFilter] = useState<string>('all');
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const PAGE_SIZE = 20;
 
-  // Load history from Supabase when user is logged in
-  const fetchUserHistory = async (pageNum: number = 0, append: boolean = false) => {
+  const fetchUserHistory = async (pageNum = 0, append = false) => {
     if (!user || !supabase || !isSupabaseConfigured) return;
     setLoading(true);
 
@@ -76,6 +82,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       setHasMore(count ? from + formatted.length < count : false);
     } catch (err) {
       console.warn('Failed to load history from Supabase:', err);
+      showToast('Unable to load history', 'error');
     } finally {
       setLoading(false);
     }
@@ -85,6 +92,8 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     if (isOpen) {
       setPage(0);
       setConfirmClear(false);
+      setSearchQuery('');
+      setEngineFilter('all');
       if (user) {
         fetchUserHistory(0, false);
       } else {
@@ -93,13 +102,27 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
     }
   }, [isOpen, user]);
 
+  const filteredHistory = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return history.filter((item) => {
+      if (engineFilter !== 'all' && (item.targetEngine || 'general') !== engineFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.prompt.toLowerCase().includes(q) ||
+        item.mode.toLowerCase().includes(q) ||
+        (item.detectedStyle || '').toLowerCase().includes(q) ||
+        (item.targetEngine || '').toLowerCase().includes(q)
+      );
+    });
+  }, [history, searchQuery, engineFilter]);
+
   if (!isOpen) return null;
 
   const handleCopy = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
     } catch {
       const textArea = document.createElement('textarea');
       textArea.value = text;
@@ -107,9 +130,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       textArea.select();
       document.execCommand('copy');
       document.body.removeChild(textArea);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 2000);
     }
+    setCopiedId(id);
+    showToast('Copied prompt');
+    setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 2000);
   };
 
   const handleDeleteItem = async (id: string) => {
@@ -123,9 +147,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 
       if (!error) {
         setHistory((prev) => prev.filter((item) => item.id !== id));
+        showToast('Deleted prompt', 'info');
       }
-    } catch (err) {
-      console.warn('Error deleting generation item:', err);
+    } catch {
+      showToast('Could not delete entry', 'error');
     }
   };
 
@@ -140,16 +165,30 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       if (!error) {
         setHistory([]);
         setConfirmClear(false);
+        showToast('Cleared prompt history', 'info');
       }
-    } catch (err) {
-      console.warn('Error clearing history:', err);
+    } catch {
+      showToast('Could not clear history', 'error');
     }
   };
 
-  const handleLoadMore = () => {
-    const nextPage = page + 1;
-    setPage(nextPage);
-    fetchUserHistory(nextPage, true);
+  const handleExportJson = () => {
+    const payload = filteredHistory.map((item) => ({
+      createdAt: new Date(item.timestamp).toISOString(),
+      engine: item.targetEngine || 'general',
+      mode: item.mode,
+      detailLevel: item.detailLevel || 'detailed',
+      aspectRatio: item.aspectRatio || null,
+      detectedStyle: item.detectedStyle || null,
+      prompt: item.prompt,
+      negativePrompt: item.negativePrompt || null,
+    }));
+    triggerFileDownload(
+      JSON.stringify(payload, null, 2),
+      `reprompt-history-${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json;charset=utf-8'
+    );
+    showToast(`Exported ${payload.length} prompts`);
   };
 
   return (
@@ -157,43 +196,56 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="history-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/60 backdrop-blur-xs animate-in fade-in duration-200"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-studio-in"
     >
       <div
         id="history-modal"
-        className="bg-white rounded-3xl max-w-2xl w-full max-h-[85vh] flex flex-col border border-neutral-200 shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white dark:bg-zinc-950 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
       >
-        {/* Modal Header */}
-        <div className="p-4 sm:p-5 border-b border-neutral-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-neutral-100 flex items-center justify-center text-neutral-700">
-              <Clock className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 id="history-modal-title" className="font-semibold text-neutral-900 text-base">
-                Prompt History
-              </h2>
-              <p className="text-xs text-neutral-500">
-                {user ? `Cloud-synced to your account (${history.length} items loaded)` : 'Sign in to sync your prompt history'}
-              </p>
-            </div>
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">
+          <div>
+            <h2
+              id="history-modal-title"
+              className="font-bold text-zinc-950 dark:text-white text-base tracking-tight"
+            >
+              Prompt history
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums mt-0.5">
+              {user
+                ? `${filteredHistory.length} of ${history.length} saved prompts`
+                : 'Sign in to sync your prompt history'}
+            </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            {user && filteredHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Export</span>
+              </button>
+            )}
+
             {user && history.length > 0 && (
               confirmClear ? (
-                <div className="flex items-center gap-1.5 animate-in fade-in">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleClearAllHistory}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 transition-colors"
+                    className="h-8 px-2.5 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 transition-colors whitespace-nowrap"
                   >
-                    Confirm Delete All
+                    Confirm delete
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClear(false)}
-                    className="px-2 py-1.5 rounded-lg text-xs font-medium text-neutral-600 hover:bg-neutral-100"
+                    className="h-8 px-2 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900"
                   >
                     Cancel
                   </button>
@@ -203,11 +255,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                   id="clear-history-button"
                   type="button"
                   onClick={() => setConfirmClear(true)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50 flex items-center gap-1 transition-colors"
-                  aria-label="Clear all prompt history"
+                  className="h-8 px-2.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Clear All</span>
+                  <span className="hidden sm:inline">Clear</span>
                 </button>
               )
             )}
@@ -216,25 +267,61 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               id="close-history-modal"
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition-colors"
               aria-label="Close history modal"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1">
+        {/* Search & Filter Bar (only when signed in and populated) */}
+        {user && history.length > 0 && (
+          <div className="px-5 py-3 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/40 space-y-2.5">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search prompts, styles, or engines..."
+                className="w-full h-9 pl-9 pr-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-200"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              {ENGINE_FILTERS.map((eng) => {
+                const active = engineFilter === eng;
+                const label = eng === 'all' ? 'All' : eng.replace(/_/g, ' ');
+                return (
+                  <button
+                    key={eng}
+                    type="button"
+                    onClick={() => setEngineFilter(eng)}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium capitalize whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Body */}
+        <div className="overflow-y-auto flex-1 divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
           {!user ? (
-            /* Logged-out State */
-            <div className="text-center py-12 px-4 text-neutral-500">
-              <Clock className="w-10 h-10 mx-auto text-neutral-300 mb-3" />
-              <h3 className="text-base font-bold text-neutral-900 mb-1">
-                Account Required for Cloud History
+            <div className="text-center py-14 px-6">
+              <Clock className="w-8 h-8 mx-auto text-zinc-300 dark:text-zinc-700 mb-3" />
+              <h3 className="text-base font-semibold text-zinc-950 dark:text-white mb-1.5">
+                Sign in to access saved prompts
               </h3>
-              <p className="text-xs text-neutral-500 max-w-sm mx-auto mb-5 leading-relaxed">
-                Sign in to automatically save your generated prompts and access them across all your devices with Supabase Row Level Security.
+              <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto mb-5 leading-relaxed">
+                Generated prompt text is synced securely to your account. Uploaded images are never stored.
               </p>
               {onOpenAuthModal && (
                 <button
@@ -243,128 +330,125 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                     onClose();
                     onOpenAuthModal();
                   }}
-                  className="px-5 py-2.5 rounded-xl bg-neutral-900 text-white font-semibold text-xs sm:text-sm hover:bg-neutral-800 transition-colors shadow-xs"
+                  className="h-10 px-5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs hover:opacity-90 transition-opacity"
                 >
-                  Sign In or Create Account
+                  Sign in or create account
                 </button>
               )}
             </div>
           ) : loading && history.length === 0 ? (
-            <div className="text-center py-12">
-              <Loader2 className="w-6 h-6 animate-spin mx-auto text-neutral-400 mb-2" />
-              <p className="text-xs text-neutral-500 font-mono">Loading your history from Supabase...</p>
+            <div className="p-5 space-y-4">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="space-y-2">
+                  <div className="h-3.5 w-48 rounded studio-skeleton" />
+                  <div className="h-12 w-full rounded-lg studio-skeleton" />
+                </div>
+              ))}
             </div>
           ) : history.length === 0 ? (
-            <div className="text-center py-12 text-neutral-500">
-              <Clock className="w-8 h-8 mx-auto text-neutral-300 mb-2" />
-              <p className="text-sm font-medium text-neutral-700">No prompt history yet</p>
-              <p className="text-xs text-neutral-400 mt-1 max-w-sm mx-auto">
-                Prompts you generate will be saved here in your account. Uploaded images are never saved to protect your privacy.
+            <div className="text-center py-14 px-6">
+              <Clock className="w-8 h-8 mx-auto text-zinc-300 dark:text-zinc-700 mb-3" />
+              <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                No saved prompts yet
               </p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-sm mx-auto">
+                Analyze an image to start building your searchable prompt library.
+              </p>
+            </div>
+          ) : filteredHistory.length === 0 ? (
+            <div className="text-center py-12 px-6 text-xs text-zinc-500 dark:text-zinc-400">
+              No prompts match your current search or engine filter.
             </div>
           ) : (
             <>
-              {history.map((item) => (
+              {filteredHistory.map((item) => (
                 <div
                   key={item.id}
                   id={`history-item-${item.id}`}
-                  className="p-3.5 rounded-2xl border border-neutral-200 hover:border-neutral-300 bg-neutral-50/50 hover:bg-white transition-all flex flex-col sm:flex-row items-start gap-3 group"
+                  className="px-5 py-4 hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40 transition-colors space-y-2"
                 >
-                  {/* Aspect Ratio / Mode Badge */}
-                  <div className="w-12 h-12 rounded-xl bg-neutral-100 border border-neutral-200 flex flex-col items-center justify-center text-neutral-700 shrink-0">
-                    <Sparkles className="w-4 h-4 text-neutral-800 mb-0.5" />
-                    <span className="text-[9px] font-mono font-bold uppercase">
-                      {item.aspectRatio || 'AI'}
-                    </span>
-                  </div>
-
-                  {/* Details */}
-                  <div className="flex-1 min-w-0 w-full">
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-neutral-200 text-neutral-800">
-                          {item.mode.replace(/_/g, ' ').toUpperCase()}
-                        </span>
-                        {item.targetEngine && (
-                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
-                            {item.targetEngine.toUpperCase()}
-                          </span>
-                        )}
-                        {item.detailLevel && (
-                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-neutral-100 text-neutral-600">
-                            {item.detailLevel.toUpperCase()}
-                          </span>
-                        )}
-                        <span className="text-[11px] text-neutral-400 font-mono ml-auto sm:ml-0">
-                          {new Date(item.timestamp).toLocaleDateString([], {
-                            month: 'short',
-                            day: 'numeric',
-                          })}
-                        </span>
-                      </div>
-
-                      {/* Actions */}
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(item.id, item.prompt)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-medium border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 flex items-center gap-1 shadow-2xs"
-                          aria-label="Copy prompt"
-                        >
-                          {copiedId === item.id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-600" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectPrompt(item);
-                            onClose();
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-neutral-900 text-white hover:bg-neutral-800 transition-colors"
-                        >
-                          Load
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteItem(item.id)}
-                          className="p-1 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                          aria-label="Delete history entry"
-                          title="Delete entry"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                        {(item.targetEngine || 'general').replace(/_/g, ' ')}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.mode.replace(/_/g, ' ')}</span>
+                      {item.aspectRatio && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.aspectRatio}</span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {new Date(item.timestamp).toLocaleDateString([], {
+                          month: 'short',
+                          day: 'numeric',
+                        })}
+                      </span>
                     </div>
 
-                    {/* Prompt Preview */}
-                    <p className="text-xs text-neutral-700 font-mono line-clamp-3 leading-relaxed bg-white p-2.5 rounded-xl border border-neutral-100">
-                      {item.prompt}
-                    </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(item.id, item.prompt)}
+                        className="h-7 px-2.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600 inline-flex items-center gap-1 transition-colors"
+                      >
+                        {copiedId === item.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectPrompt(item);
+                          onClose();
+                        }}
+                        className="h-7 px-2.5 rounded-md text-xs font-semibold bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-90 transition-opacity"
+                      >
+                        Load
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteItem(item.id)}
+                        aria-label="Delete history entry"
+                        className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
+
+                  <p className="text-xs sm:text-[13px] text-zinc-700 dark:text-zinc-300 font-mono line-clamp-3 leading-relaxed">
+                    {item.prompt}
+                  </p>
                 </div>
               ))}
 
-              {/* Pagination Load More */}
               {hasMore && (
-                <div className="pt-2 text-center">
+                <div className="p-4 text-center">
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={handleLoadMore}
-                    className="px-4 py-2 rounded-xl border border-neutral-200 text-xs font-medium text-neutral-700 hover:bg-neutral-50 transition-colors"
+                    onClick={() => {
+                      const nextPage = page + 1;
+                      setPage(nextPage);
+                      fetchUserHistory(nextPage, true);
+                    }}
+                    className="h-9 px-4 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-900 transition-colors"
                   >
-                    {loading ? 'Loading...' : 'Load More Generations'}
+                    {loading ? 'Loading...' : 'Load more'}
                   </button>
                 </div>
               )}

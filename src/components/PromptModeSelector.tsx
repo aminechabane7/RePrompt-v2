@@ -1,20 +1,5 @@
 import React from 'react';
 import { PromptMode } from '../types';
-import {
-  Globe,
-  Camera,
-  Wand2,
-  Palette,
-  Smile,
-  Film,
-  Package,
-  User,
-  Scissors,
-  Layers,
-  Building2,
-  Home,
-  Share2,
-} from 'lucide-react';
 
 interface PromptModeSelectorProps {
   selectedMode: PromptMode;
@@ -25,95 +10,69 @@ interface PromptModeSelectorProps {
 interface ModeOption {
   id: PromptMode;
   name: string;
-  badge: string;
   description: string;
-  icon: React.ComponentType<{ className?: string }>;
 }
 
 const MODES: ModeOption[] = [
   {
     id: 'general',
     name: 'General',
-    badge: 'Universal',
     description: 'Balanced visual deconstruction suitable for any AI image generator.',
-    icon: Globe,
   },
   {
     id: 'photorealistic',
     name: 'Photorealistic',
-    badge: 'Optics',
-    description: 'Estimated lens equivalent, natural skin textures, catchlights & lighting falloff.',
-    icon: Camera,
+    description: 'Estimated lens look, natural skin texture, catchlights, and lighting falloff.',
   },
   {
     id: 'cinematic',
     name: 'Cinematic',
-    badge: 'Film Still',
-    description: 'Widescreen framing, directional contrast, volumetric haze & film color grading.',
-    icon: Film,
+    description: 'Widescreen framing, directional contrast, haze, and film color grading.',
   },
   {
     id: 'product_photography',
-    name: 'Product Photo',
-    badge: 'Studio',
-    description: 'Diffused studio lighting, tactile material finishes & clean product isolation.',
-    icon: Package,
+    name: 'Product photo',
+    description: 'Diffused studio lighting, tactile material finishes, and clean isolation.',
   },
   {
     id: 'portrait',
     name: 'Portrait',
-    badge: 'Close-Up',
-    description: 'Facial expressions, estimated focal length look, shallow depth & skin tones.',
-    icon: User,
+    description: 'Expression, focal length look, shallow depth of field, and skin tones.',
   },
   {
     id: 'fashion',
     name: 'Fashion',
-    badge: 'Editorial',
-    description: 'Garment fabric drape, haute couture styling, posing & deliberate lighting.',
-    icon: Scissors,
+    description: 'Garment drape, editorial styling, posing, and deliberate key lighting.',
   },
   {
     id: 'anime',
     name: 'Anime / Manga',
-    badge: 'Japanese',
-    description: 'Authentic cel shading, expressive linework & illustrative background depth.',
-    icon: Wand2,
+    description: 'Cel shading, expressive linework, and illustrative background depth.',
   },
   {
     id: 'illustration',
     name: 'Illustration',
-    badge: 'Concept Art',
-    description: 'Expressive brushwork, textural layering, imaginative palette & stylized tones.',
-    icon: Palette,
+    description: 'Expressive brushwork, textural layering, and stylized color harmony.',
   },
   {
     id: 'render_3d',
     name: '3D Render',
-    badge: 'Raytrace',
-    description: 'Ambient occlusion look, subsurface light scattering & physically based materials.',
-    icon: Layers,
+    description: 'Ambient occlusion, subsurface scattering, and physically based materials.',
   },
   {
     id: 'architecture',
     name: 'Architecture',
-    badge: 'Structural',
-    description: 'Linear perspective, daylight geometry & structural building finishes.',
-    icon: Building2,
+    description: 'Linear perspective, daylight geometry, and structural building finishes.',
   },
   {
     id: 'interior_design',
     name: 'Interior',
-    badge: 'Staging',
-    description: 'Spatial layout, ambient interior illumination, textiles & lived-in atmosphere.',
-    icon: Home,
+    description: 'Spatial layout, ambient interior light, textiles, and atmosphere.',
   },
   {
     id: 'social_media',
-    name: 'Social Creative',
-    badge: 'High Impact',
-    description: 'Focal subject, vibrant modern palette, clean contrast & engaging clarity.',
-    icon: Share2,
+    name: 'Social creative',
+    description: 'Strong focal subject, clean contrast, and high-clarity modern palette.',
   },
 ];
 
@@ -122,27 +81,29 @@ export const PromptModeSelector: React.FC<PromptModeSelectorProps> = ({
   onSelectMode,
   disabled = false,
 }) => {
+  const isModeActive = (id: PromptMode) =>
+    selectedMode === id ||
+    (selectedMode === 'universal' && id === 'general') ||
+    (selectedMode === 'ultra_realistic' && id === 'photorealistic') ||
+    (selectedMode === 'digital_art' && id === 'illustration') ||
+    (selectedMode === 'cartoon' && id === 'render_3d');
+
+  const activeMode = MODES.find((m) => isModeActive(m.id)) || MODES[0];
+
   return (
     <div id="prompt-mode-selector" className="w-full">
-      <div className="flex items-center justify-between mb-2">
-        <label className="text-xs font-semibold text-neutral-900 uppercase tracking-wider flex items-center gap-1.5">
-          <span>Visual Style Mode</span>
+      <div className="flex items-baseline justify-between gap-2 mb-2.5">
+        <label className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+          Style focus
         </label>
-        <span className="text-[11px] text-neutral-500 font-mono">
-          12 specialized visual categories
+        <span className="text-xs text-zinc-500 dark:text-zinc-400">
+          {activeMode.name}
         </span>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
         {MODES.map((mode) => {
-          const isSelected =
-            selectedMode === mode.id ||
-            (selectedMode === 'universal' && mode.id === 'general') ||
-            (selectedMode === 'ultra_realistic' && mode.id === 'photorealistic') ||
-            (selectedMode === 'digital_art' && mode.id === 'illustration') ||
-            (selectedMode === 'cartoon' && mode.id === 'render_3d');
-          const Icon = mode.icon;
-
+          const isSelected = isModeActive(mode.id);
           return (
             <button
               key={mode.id}
@@ -150,47 +111,21 @@ export const PromptModeSelector: React.FC<PromptModeSelectorProps> = ({
               id={`mode-option-${mode.id}`}
               disabled={disabled}
               onClick={() => onSelectMode(mode.id)}
-              className={`p-3 rounded-xl border text-left transition-all relative flex flex-col justify-between ${
+              className={`h-9 px-3 rounded-lg text-xs font-medium text-left transition-all border whitespace-nowrap truncate ${
                 isSelected
-                  ? 'border-neutral-900 bg-neutral-900 text-white shadow-xs'
-                  : 'border-neutral-200 bg-white text-neutral-900 hover:border-neutral-300 hover:bg-neutral-50'
+                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100 font-semibold'
+                  : 'bg-white dark:bg-zinc-900/70 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400 dark:hover:border-zinc-600 hover:text-zinc-950 dark:hover:text-white'
               } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
             >
-              <div>
-                <div className="flex items-center justify-between gap-1 mb-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-neutral-200' : 'text-neutral-700'
-                      }`}
-                    />
-                    <span className="font-semibold text-xs truncate">
-                      {mode.name}
-                    </span>
-                  </div>
-                  <span
-                    className={`text-[9px] font-mono px-1.5 py-0.2 rounded-sm shrink-0 ${
-                      isSelected
-                        ? 'bg-neutral-800 text-neutral-300'
-                        : 'bg-neutral-100 text-neutral-600'
-                    }`}
-                  >
-                    {mode.badge}
-                  </span>
-                </div>
-
-                <p
-                  className={`text-[10px] leading-snug line-clamp-2 ${
-                    isSelected ? 'text-neutral-300' : 'text-neutral-500'
-                  }`}
-                >
-                  {mode.description}
-                </p>
-              </div>
+              {mode.name}
             </button>
           );
         })}
       </div>
+
+      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-2 leading-relaxed">
+        {activeMode.description}
+      </p>
     </div>
   );
 };

@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Header } from './components/Header';
-import { ImageUploader } from './components/ImageUploader';
+import { ImageUploader, UploadedImageInfo } from './components/ImageUploader';
 import { PromptModeSelector } from './components/PromptModeSelector';
 import { EngineDetailSelector } from './components/EngineDetailSelector';
 import { PromptResult } from './components/PromptResult';
@@ -20,11 +20,13 @@ import { ContactView } from './components/ContactView';
 import { VideoGeneratorView } from './components/VideoGeneratorView';
 import { ResetPasswordView } from './components/ResetPasswordView';
 import { useAuth } from './lib/AuthContext';
+import { useToast } from './components/Toast';
 import {
   MAX_SAFE_REQUEST_BYTES,
   measureJsonPayloadBytes,
   optimizeImageForUpload,
 } from './lib/clientImageOptimizer';
+import { extractImageSignals, ImageSignalReport } from './lib/imageColorExtractor';
 import {
   PromptMode,
   TargetEngine,
@@ -32,17 +34,8 @@ import {
   VisualAnalysis,
   PromptHistoryItem,
   PageRoute,
-  GeneratePromptResponse,
 } from './types';
-import {
-  Sparkles,
-  ArrowRight,
-  AlertCircle,
-  RefreshCw,
-  Film,
-  Lock,
-  Zap,
-} from 'lucide-react';
+import { ArrowRight, AlertCircle, RefreshCw, Film, Image as ImageIcon } from 'lucide-react';
 
 const PAGE_METADATA: Record<PageRoute | 'account', { path: string; title: string; desc: string }> = {
   generator: {
@@ -95,14 +88,16 @@ export default function App() {
     recoveryError,
     clearPasswordRecovery,
   } = useAuth();
+  const { showToast } = useToast();
 
   const [activePage, setActivePage] = useState<PageRoute | 'account'>('generator');
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
-  const [imageInfo, setImageInfo] = useState<{ name: string; size: string; width?: number; height?: number } | null>(null);
+  const [imageInfo, setImageInfo] = useState<UploadedImageInfo | null>(null);
+  const [imageSignals, setImageSignals] = useState<ImageSignalReport | null>(null);
 
   // Core generation controls
   const [promptMode, setPromptMode] = useState<PromptMode>('general');
-  const [targetEngine, setTargetEngine] = useState<TargetEngine>('general');
+  const [targetEngine, setTargetEngine] = useState<TargetEngine>('midjourney');
   const [detailLevel, setDetailLevel] = useState<DetailLevel>('detailed');
 
   // Generation execution state
@@ -110,6 +105,8 @@ export default function App() {
   const [loadingStep, setLoadingStep] = useState<string>('');
   const [isImproving, setIsImproving] = useState(false);
   const [generatedPrompt, setGeneratedPrompt] = useState<string | null>(null);
+  const [originalPrompt, setOriginalPrompt] = useState<string | null>(null);
+  const [previousPromptBeforeImprove, setPreviousPromptBeforeImprove] = useState<string | null>(null);
   const [negativePrompt, setNegativePrompt] = useState<string>('');
   const [analysis, setAnalysis] = useState<VisualAnalysis | null>(null);
   const [detectedStyle, setDetectedStyle] = useState<string>('');
@@ -123,7 +120,7 @@ export default function App() {
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
 
   // Synchronize URL, canonical, title, and meta tags
-  const navigateTo = (page: PageRoute | 'account', replace = false) => {
+  const navigateTo = useCallback((page: PageRoute | 'account', replace = false) => {
     setActivePage(page);
     const meta = PAGE_METADATA[page] || PAGE_METADATA.generator;
 
@@ -158,7 +155,7 @@ export default function App() {
       const origin = window.location.origin;
       ogUrl.setAttribute('content', `${origin}${meta.path === '/' ? '/' : meta.path}`);
     }
-  };
+  }, []);
 
   // URL route listener
   useEffect(() => {
@@ -185,12 +182,33 @@ export default function App() {
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [navigateTo]);
 
-  const handleOpenAuth = (mode: 'signin' | 'signup' | 'forgot') => {
+  // Run fast client-side color palette & optical signal analysis whenever image changes
+  useEffect(() => {
+    if (!selectedImage) {
+      setImageSignals(null);
+      return;
+    }
+    let cancelled = false;
+    extractImageSignals(selectedImage)
+      .then((report) => {
+        if (!cancelled) {
+          setImageSignals(report);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setImageSignals(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedImage]);
+
+  const handleOpenAuth = useCallback((mode: 'signin' | 'signup' | 'forgot') => {
     setAuthModalMode(mode);
     setIsAuthModalOpen(true);
-  };
+  }, []);
 
   const handleSelectHistoryPrompt = (item: PromptHistoryItem) => {
     setPromptMode(item.mode);
@@ -199,63 +217,109 @@ export default function App() {
     if (item.detectedStyle) setDetectedStyle(item.detectedStyle);
     if (item.aspectRatio) setAspectRatio(item.aspectRatio);
     setGeneratedPrompt(item.prompt);
+    setOriginalPrompt(item.prompt);
+    setPreviousPromptBeforeImprove(null);
     setNegativePrompt(item.negativePrompt || '');
     setAnalysis(item.analysis);
     setModelUsed(item.modelUsed);
     setActivePage('generator');
+    showToast('Loaded prompt from history', 'info');
   };
 
+  // Global clipboard paste support (Ctrl+V / Cmd+V anywhere on the generator page)
+  useEffect(() => {
+    const onPaste = async (e: ClipboardEvent) => {
+      if (activePage !== 'generator' || isLoading || isAuthModalOpen || isHistoryOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+
+      const items = e.clipboardData?.items;
+      if (!items) return;
+
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
+            showToast('Unsupported pasted format. Use JPEG, PNG, or WEBP.', 'error');
+            return;
+          }
+          if (file.size > 10 * 1024 * 1024) {
+            showToast('Pasted image exceeds 10 MB limit.', 'error');
+            return;
+          }
+          e.preventDefault();
+          try {
+            const opt = await optimizeImageForUpload(file, file.name || 'pasted-image.png');
+            setSelectedImage(opt.dataUrl);
+            setImageInfo({
+              name: file.name || 'Clipboard image',
+              size: `${(opt.optimizedBytes / (1024 * 1024)).toFixed(2)} MB`,
+              originalBytes: opt.originalBytes,
+              optimizedBytes: opt.optimizedBytes,
+              width: opt.width,
+              height: opt.height,
+            });
+            setErrorMsg(null);
+            showToast('Image pasted from clipboard');
+          } catch {
+            showToast('Failed to read pasted image.', 'error');
+          }
+          return;
+        }
+      }
+    };
+
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [activePage, isLoading, isAuthModalOpen, isHistoryOpen, showToast]);
+
   // Main Generation Action with Auth & Server Credit Enforcement
-  const handleGeneratePrompt = async () => {
+  const handleGeneratePrompt = useCallback(async () => {
     if (!selectedImage) {
-      setErrorMsg('Please upload an image or select a sample image first.');
+      setErrorMsg('Please upload an image or select a reference preset first.');
       return;
     }
 
-    // 1. If auth is still loading, wait for initialization
     if (loading) {
       setErrorMsg('Checking authentication status, please wait a moment...');
       return;
     }
 
-    // 2. Authoritative asynchronous token retrieval at action time
     const token = await getAccessToken();
 
-    // 3. If Supabase is configured and no valid token is found, open Sign In
     if (isConfigured && !token) {
       handleOpenAuth('signin');
       setErrorMsg('Please sign in or create an account to generate prompts.');
       return;
     }
 
-    // 4. Pre-check client usage state
     if (!usage) {
       setErrorMsg('Verifying generation credits. Please try again in a moment.');
       return;
     }
     if (usage.remaining <= 0) {
-      setErrorMsg('Free generation limit reached (3/3 used). Please check your account.');
+      setErrorMsg(
+        `Generation limit reached (${usage.generationsUsed}/${usage.generationLimit} used). Check your account for details.`
+      );
       return;
     }
 
     setErrorMsg(null);
     setIsLoading(true);
-    setLoadingStep('Uploading & verifying image payload...');
+    setLoadingStep('Preparing image...');
 
     const stepTimer1 = setTimeout(() => {
-      setLoadingStep('AI vision model analyzing composition & lighting...');
-    }, 1200);
+      setLoadingStep('Analyzing lighting & composition...');
+    }, 1500);
 
     const stepTimer2 = setTimeout(() => {
-      setLoadingStep('Deconstructing optics, textures & visual depth...');
-    }, 2800);
-
-    const stepTimer3 = setTimeout(() => {
-      setLoadingStep(`Formatting prompt for ${targetEngine.toUpperCase()} (${detailLevel})...`);
-    }, 4500);
+      setLoadingStep('Formatting prompt...');
+    }, 3800);
 
     try {
-      // 5. Client image optimization & payload measurement
       let imagePayload = selectedImage;
       let payloadBody = {
         image: imagePayload,
@@ -267,7 +331,7 @@ export default function App() {
       let serializedBytes = measureJsonPayloadBytes(payloadBody);
 
       if (serializedBytes > MAX_SAFE_REQUEST_BYTES) {
-        setLoadingStep('Optimizing payload to fit safe transmission budget...');
+        setLoadingStep('Compressing payload...');
         const reOpt = await optimizeImageForUpload(imagePayload, 'image.jpg', 2.5 * 1024 * 1024);
         imagePayload = reOpt.dataUrl;
         payloadBody = {
@@ -280,7 +344,9 @@ export default function App() {
       }
 
       if (serializedBytes > MAX_SAFE_REQUEST_BYTES) {
-        throw new Error(`The image payload (${(serializedBytes / (1024 * 1024)).toFixed(2)} MB) exceeds the safe 3.5 MB request budget. Please select a smaller image.`);
+        throw new Error(
+          `The image payload (${(serializedBytes / (1024 * 1024)).toFixed(2)} MB) exceeds the safe 3.5 MB request budget. Please select a smaller image.`
+        );
       }
 
       const headers: Record<string, string> = {
@@ -305,7 +371,11 @@ export default function App() {
         data = await response.json();
       } else {
         const text = await response.text();
-        throw new Error(text.includes('<!doctype') ? 'Server route error. Please reload or try again.' : text || 'Server returned an invalid response.');
+        throw new Error(
+          text.includes('<!doctype')
+            ? 'Server route error. Please reload or try again.'
+            : text || 'Server returned an invalid response.'
+        );
       }
 
       if (!response.ok || !data?.success) {
@@ -318,11 +388,16 @@ export default function App() {
         }
         if (response.status === 403 || data?.code === 'LIMIT_REACHED') {
           await refreshUsage();
-          throw new Error('Free generation limit reached (3 of 3 free generations used).');
+          throw new Error(
+            `Generation limit reached (${usage.generationLimit} of ${usage.generationLimit} used).`
+          );
         }
         if (response.status === 429 && data?.code === 'DAILY_BETA_CAP_REACHED') {
           await refreshUsage();
-          throw new Error(data?.error || 'The daily beta generation limit has been reached across the platform. Capacity resets daily at 00:00 UTC. Please try again tomorrow.');
+          throw new Error(
+            data?.error ||
+              'The daily beta generation limit has been reached across the platform. Capacity resets daily at 00:00 UTC.'
+          );
         }
         if (response.status === 504 || data?.code === 'AI_TIMEOUT') {
           await refreshUsage();
@@ -332,34 +407,52 @@ export default function App() {
       }
 
       setGeneratedPrompt(data.prompt);
+      setOriginalPrompt(data.prompt);
+      setPreviousPromptBeforeImprove(null);
       setNegativePrompt(data.negativePrompt || '');
       setAnalysis(data.analysis);
       setDetectedStyle(data.detectedStyle || '');
-      setAspectRatio(data.aspectRatio || '16:9');
+      setAspectRatio(data.aspectRatio || imageSignals?.aspectRatioLabel || '16:9');
       setModelUsed(data.modelUsed || 'Gemini Vision');
+      showToast('Prompt generated');
 
-      // Refresh real server-side credit counter
       await refreshUsage();
 
       setTimeout(() => {
         const resultEl = document.getElementById('results-section');
-        resultEl?.scrollIntoView({ behavior: 'smooth' });
+        resultEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 100);
     } catch (err: any) {
-      setErrorMsg(err.message || 'An error occurred while analyzing the image.');
+      const msg = err.message || 'An error occurred while analyzing the image.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
       clearTimeout(stepTimer1);
       clearTimeout(stepTimer2);
-      clearTimeout(stepTimer3);
       setIsLoading(false);
       setLoadingStep('');
     }
-  };
+  }, [
+    selectedImage,
+    loading,
+    getAccessToken,
+    isConfigured,
+    handleOpenAuth,
+    usage,
+    promptMode,
+    targetEngine,
+    detailLevel,
+    session?.access_token,
+    refreshUsage,
+    imageSignals?.aspectRatioLabel,
+    showToast,
+  ]);
 
   // Improve Prompt Action
   const handleImprovePrompt = async () => {
     if (!generatedPrompt) return;
     setIsImproving(true);
+    const snapshot = generatedPrompt;
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -387,28 +480,75 @@ export default function App() {
         data = await response.json();
       } else {
         const text = await response.text();
-        throw new Error(text.includes('<!doctype') ? 'Server route error. Please try again.' : text || 'Server returned an invalid response.');
+        throw new Error(
+          text.includes('<!doctype')
+            ? 'Server route error. Please try again.'
+            : text || 'Server returned an invalid response.'
+        );
       }
 
       if (data?.success && data?.improvedPrompt) {
+        setPreviousPromptBeforeImprove(snapshot);
         setGeneratedPrompt(data.improvedPrompt);
         await refreshUsage();
+        showToast('Prompt enhanced — open Diff to compare');
       } else {
         if (response.status === 429 || data?.code === 'DAILY_BETA_CAP_REACHED') {
           await refreshUsage();
         }
-        throw new Error(data?.error || 'Failed to improve prompt.');
+        throw new Error(data?.error || 'Failed to enhance prompt.');
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Unable to improve prompt.');
+      const msg = err.message || 'Unable to enhance prompt.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
       setIsImproving(false);
     }
   };
 
+  // Global keyboard shortcuts (Cmd/Ctrl+Enter to generate, Cmd/Ctrl+Shift+C to copy, Escape to close modals)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isHistoryOpen) setIsHistoryOpen(false);
+        if (isAuthModalOpen) setIsAuthModalOpen(false);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && activePage === 'generator') {
+        if (selectedImage && !isLoading && !isHistoryOpen && !isAuthModalOpen) {
+          e.preventDefault();
+          handleGeneratePrompt();
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'c' && generatedPrompt) {
+        e.preventDefault();
+        navigator.clipboard?.writeText(generatedPrompt).then(() => {
+          showToast('Copied prompt to clipboard');
+        });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activePage,
+    selectedImage,
+    isLoading,
+    isHistoryOpen,
+    isAuthModalOpen,
+    generatedPrompt,
+    handleGeneratePrompt,
+    showToast,
+  ]);
+
+  const remaining = usage ? Math.max(0, usage.generationLimit - usage.generationsUsed) : null;
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#fafaf9] text-neutral-900 selection:bg-neutral-200 overflow-x-hidden">
-      {/* App Header */}
+    <div className="min-h-screen flex flex-col bg-[#f7f7f8] dark:bg-[#0b0b0d] text-zinc-900 dark:text-zinc-100 selection:bg-zinc-900 selection:text-white dark:selection:bg-zinc-100 dark:selection:text-zinc-900 overflow-x-hidden transition-colors">
       <Header
         activePage={activePage as PageRoute}
         onNavigate={(page) => {
@@ -419,7 +559,6 @@ export default function App() {
         onOpenAuthModal={handleOpenAuth}
       />
 
-      {/* Main Content Area */}
       <main className="flex-1">
         {isPasswordRecovery || recoveryError ? (
           <div className="py-12 sm:py-20 px-4 sm:px-6 flex items-center justify-center">
@@ -437,291 +576,297 @@ export default function App() {
         ) : (
           <>
             {activePage === 'account' && (
-          <AccountView
-            onBack={() => {
-              navigateTo('generator');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigate={(page) => {
-              navigateTo(page);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-
-        {activePage === 'about' && (
-          <AboutView
-            onBack={() => {
-              navigateTo('generator');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigate={(page) => {
-              navigateTo(page);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-
-        {activePage === 'privacy' && (
-          <PrivacyView
-            onBack={() => {
-              navigateTo('generator');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigate={(page) => {
-              navigateTo(page);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-
-        {activePage === 'terms' && (
-          <TermsView
-            onBack={() => {
-              navigateTo('generator');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigate={(page) => {
-              navigateTo(page);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-
-        {activePage === 'contact' && (
-          <ContactView
-            onBack={() => {
-              navigateTo('generator');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onNavigate={(page) => {
-              navigateTo(page);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-
-        {activePage === 'video_generator' && (
-          <VideoGeneratorView
-            onSwitchToImage={() => {
-              navigateTo('generator');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-
-        {activePage === 'generator' && (
-          <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-            {/* Top Switcher */}
-            <div className="flex justify-center mb-6">
-              <div className="inline-flex items-center p-1 rounded-2xl bg-neutral-200/70 border border-neutral-300/80 shadow-xs">
-                <a
-                  href="/"
-                  id="tab-image-mode-btn"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigateTo('generator');
-                  }}
-                  className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-white text-neutral-900 shadow-xs flex items-center gap-1.5"
-                >
-                  <Sparkles className="w-4 h-4 text-neutral-800" />
-                  <span>Image to Prompt</span>
-                </a>
-                <a
-                  href="/video-to-prompt"
-                  id="tab-video-mode-btn"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigateTo('video_generator');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="px-4 py-2 rounded-xl text-xs sm:text-sm font-medium text-neutral-600 hover:text-neutral-900 transition-all flex items-center gap-1.5"
-                >
-                  <Film className="w-4 h-4 text-neutral-600" />
-                  <span>Video to Prompt</span>
-                </a>
-              </div>
-            </div>
-
-            {/* Hero Section */}
-            <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-10">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-neutral-100 text-neutral-800 text-xs font-semibold uppercase tracking-wider mb-4 border border-neutral-200">
-                <Sparkles className="w-3.5 h-3.5 text-neutral-700" />
-                <span>Visual Reverse-Engineering</span>
-              </div>
-              <h1 className="text-3xl sm:text-5xl font-extrabold text-neutral-900 tracking-tight leading-[1.15] mb-4">
-                Turn Any Image Into an AI Prompt
-              </h1>
-              <p className="text-sm sm:text-base text-neutral-600 leading-relaxed">
-                Upload an image to reverse-engineer its visual DNA. Generates structured, tailored prompts designed to recreate similar visuals in Midjourney v7, FLUX 1.1 Pro, SD 3.5 Large, DALL-E, or Gemini.
-              </p>
-            </div>
-
-            {/* Usage Status Pill for logged in users */}
-            {user && usage && (
-              <div className="mb-6 p-3 rounded-2xl bg-white border border-neutral-200 flex items-center justify-between text-xs shadow-2xs">
-                <div className="flex items-center gap-2">
-                  <Zap className="w-4 h-4 text-amber-500" />
-                  <span className="font-medium text-neutral-700">
-                    Server Credits: <strong>{Math.max(0, usage.generationLimit - usage.generationsUsed)}</strong> of {usage.generationLimit} remaining
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('account')}
-                  className="text-neutral-500 hover:text-neutral-900 underline font-medium"
-                >
-                  Manage Account
-                </button>
-              </div>
+              <AccountView
+                onBack={() => {
+                  navigateTo('generator');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onNavigate={(page) => {
+                  navigateTo(page);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
             )}
 
-            {/* Main Interactive Workspace Card */}
-            <div className="bg-white rounded-3xl border border-neutral-200 p-5 sm:p-8 shadow-xs space-y-6 sm:space-y-8">
-              {/* Step 1: Upload Image */}
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-xs font-mono uppercase tracking-wider text-neutral-500 font-semibold">
-                    Step 1: Upload Image
-                  </h2>
-                  <span className="text-xs text-neutral-500 font-medium">
-                    {selectedImage ? 'Image verified' : 'Select image'}
-                  </span>
-                </div>
+            {activePage === 'about' && (
+              <AboutView
+                onBack={() => {
+                  navigateTo('generator');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onNavigate={(page) => {
+                  navigateTo(page);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            )}
 
-                <ImageUploader
-                  selectedImage={selectedImage}
-                  imageInfo={imageInfo}
-                  onImageSelected={(dataUrl, info) => {
-                    setSelectedImage(dataUrl);
-                    setImageInfo(info);
-                    setErrorMsg(null);
-                  }}
-                  onClearImage={() => {
-                    setSelectedImage(null);
-                    setImageInfo(null);
-                    setGeneratedPrompt(null);
-                    setAnalysis(null);
-                  }}
-                  isLoading={isLoading}
-                />
-              </div>
+            {activePage === 'privacy' && (
+              <PrivacyView
+                onBack={() => {
+                  navigateTo('generator');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onNavigate={(page) => {
+                  navigateTo(page);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            )}
 
-              {/* Step 2: Target Engine & Detail Level */}
-              <div className="pt-6 border-t border-neutral-100">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-xs font-mono uppercase tracking-wider text-neutral-500 font-semibold">
-                    Step 2: Choose Target AI Engine & Depth
-                  </h2>
-                </div>
+            {activePage === 'terms' && (
+              <TermsView
+                onBack={() => {
+                  navigateTo('generator');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onNavigate={(page) => {
+                  navigateTo(page);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            )}
 
-                <EngineDetailSelector
-                  selectedEngine={targetEngine}
-                  onSelectEngine={setTargetEngine}
-                  selectedDetail={detailLevel}
-                  onSelectDetail={setDetailLevel}
-                  disabled={isLoading}
-                />
-              </div>
+            {activePage === 'contact' && (
+              <ContactView
+                onBack={() => {
+                  navigateTo('generator');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onNavigate={(page) => {
+                  navigateTo(page);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            )}
 
-              {/* Step 3: Style Mode Selection */}
-              <div className="pt-6 border-t border-neutral-100">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-xs font-mono uppercase tracking-wider text-neutral-500 font-semibold">
-                    Step 3: Visual Style Focus
-                  </h2>
-                </div>
+            {activePage === 'video_generator' && (
+              <VideoGeneratorView
+                onSwitchToImage={() => {
+                  navigateTo('generator');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onRequireAuth={() => handleOpenAuth('signin')}
+              />
+            )}
 
-                <PromptModeSelector
-                  selectedMode={promptMode}
-                  onSelectMode={(mode) => setPromptMode(mode)}
-                  disabled={isLoading}
-                />
-              </div>
+            {activePage === 'generator' && (
+              <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+                {/* Editorial Top Hero Bar */}
+                <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-8 mb-8 border-b border-zinc-200/80 dark:border-zinc-800/80">
+                  <div className="max-w-2xl">
+                    <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold text-zinc-950 dark:text-white tracking-tight leading-[1.1] text-balance">
+                      Turn any image into an engine-ready prompt
+                    </h1>
+                    <p className="text-sm sm:text-[15px] text-zinc-600 dark:text-zinc-400 mt-3 leading-relaxed max-w-xl">
+                      Deconstruct lighting, optics, palette, and composition into structured prompts for Midjourney v7, FLUX 1.1 Pro, SD 3.5, DALL-E 3, and Imagen.
+                    </p>
+                  </div>
 
-              {/* Step 4: Action Trigger */}
-              <div className="pt-6 border-t border-neutral-100 flex flex-col items-center">
-                {errorMsg && (
-                  <div className="w-full mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
-                      <span>{errorMsg}</span>
-                    </div>
-                    {!user && isConfigured && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAuth('signup')}
-                        className="px-2.5 py-1 rounded-lg bg-neutral-900 text-white font-semibold text-xs shrink-0"
+                  {/* Workspace Mode Switcher + Subtle Credit Indicator */}
+                  <div className="flex flex-col sm:flex-row md:flex-col items-start sm:items-center md:items-end gap-3 shrink-0">
+                    <div className="inline-flex items-center p-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-800/80">
+                      <a
+                        href="/"
+                        id="tab-image-mode-btn"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigateTo('generator');
+                        }}
+                        className="h-9 px-4 rounded-lg text-xs font-semibold bg-white dark:bg-zinc-950 text-zinc-950 dark:text-white shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
-                        Sign Up Free
-                      </button>
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>Image</span>
+                      </a>
+                      <a
+                        href="/video-to-prompt"
+                        id="tab-video-mode-btn"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigateTo('video_generator');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="h-9 px-4 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Film className="w-3.5 h-3.5" />
+                        <span>Video</span>
+                      </a>
+                    </div>
+
+                    {user && usage && remaining !== null && (
+                      <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums flex items-center gap-2">
+                        <span>
+                          {remaining} of {usage.generationLimit} credits remaining
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => navigateTo('account')}
+                          className="text-zinc-700 dark:text-zinc-300 underline hover:text-zinc-950 dark:hover:text-white font-sans font-medium"
+                        >
+                          Account
+                        </button>
+                      </div>
                     )}
                   </div>
+                </div>
+
+                {/* Two-Column 1440px Studio Workbench */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+                  {/* Left Studio Canvas (Image Dropzone, Preview, Live Palette & Optical Readout) */}
+                  <section aria-label="Reference image canvas" className="lg:col-span-6 space-y-6">
+                    <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-5 sm:p-6">
+                      <ImageUploader
+                        selectedImage={selectedImage}
+                        imageInfo={imageInfo}
+                        signals={imageSignals}
+                        onImageSelected={(dataUrl, info) => {
+                          setSelectedImage(dataUrl);
+                          setImageInfo(info);
+                          setErrorMsg(null);
+                        }}
+                        onClearImage={() => {
+                          setSelectedImage(null);
+                          setImageInfo(null);
+                          setImageSignals(null);
+                          setGeneratedPrompt(null);
+                          setOriginalPrompt(null);
+                          setPreviousPromptBeforeImprove(null);
+                          setAnalysis(null);
+                          setErrorMsg(null);
+                        }}
+                        isLoading={isLoading}
+                      />
+                    </div>
+                  </section>
+
+                  {/* Right Inspector Column (Engine, Depth, Style Focus, Primary Action) */}
+                  <section aria-label="Prompt generation settings" className="lg:col-span-6 space-y-6">
+                    <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-5 sm:p-6 space-y-6">
+                      <EngineDetailSelector
+                        selectedEngine={targetEngine}
+                        onSelectEngine={setTargetEngine}
+                        selectedDetail={detailLevel}
+                        onSelectDetail={setDetailLevel}
+                        disabled={isLoading}
+                      />
+
+                      <div className="border-t border-zinc-200/80 dark:border-zinc-800/80 pt-6">
+                        <PromptModeSelector
+                          selectedMode={promptMode}
+                          onSelectMode={(mode) => setPromptMode(mode)}
+                          disabled={isLoading}
+                        />
+                      </div>
+
+                      {errorMsg && (
+                        <div
+                          role="alert"
+                          className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-300 text-xs flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            <span>{errorMsg}</span>
+                          </div>
+                          {!user && isConfigured && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAuth('signup')}
+                              className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs shrink-0 whitespace-nowrap"
+                            >
+                              Sign up
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <button
+                          id="generate-prompt-submit"
+                          type="button"
+                          disabled={isLoading || !selectedImage}
+                          onClick={handleGeneratePrompt}
+                          className={`flex-1 h-12 px-6 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
+                            isLoading || !selectedImage
+                              ? 'bg-zinc-200 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 cursor-not-allowed'
+                              : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 active:scale-[0.99]'
+                          }`}
+                        >
+                          {isLoading ? (
+                            <>
+                              <RefreshCw className="w-4 h-4 animate-spin" />
+                              <span>{loadingStep || 'Analyzing...'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>Generate prompt</span>
+                              <ArrowRight className="w-4 h-4" />
+                            </>
+                          )}
+                        </button>
+
+                        <span className="hidden sm:inline-flex items-center gap-1 text-xs font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
+                          <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px]">
+                            ⌘
+                          </kbd>
+                          <kbd className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-[11px]">
+                            ↵
+                          </kbd>
+                        </span>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                {/* Output Workshop & Visual Deconstruction */}
+                {(isLoading || (generatedPrompt && analysis)) && (
+                  <section id="results-section" className="mt-10 pt-10 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-6">
+                    {isLoading && !generatedPrompt ? (
+                      <div className="space-y-4">
+                        <div className="h-5 w-48 rounded-md studio-skeleton" />
+                        <div className="h-44 w-full rounded-2xl studio-skeleton" />
+                      </div>
+                    ) : generatedPrompt && analysis ? (
+                      <>
+                        <PromptResult
+                          prompt={generatedPrompt}
+                          originalPrompt={originalPrompt}
+                          previousPromptBeforeImprove={previousPromptBeforeImprove}
+                          negativePrompt={negativePrompt}
+                          mode={promptMode}
+                          targetEngine={targetEngine}
+                          detailLevel={detailLevel}
+                          detectedStyle={detectedStyle}
+                          aspectRatio={aspectRatio}
+                          modelUsed={modelUsed}
+                          isImproving={isImproving}
+                          onPromptChange={setGeneratedPrompt}
+                          onImprovePrompt={handleImprovePrompt}
+                          onRegenerate={handleGeneratePrompt}
+                          onNewImage={() => {
+                            setSelectedImage(null);
+                            setImageInfo(null);
+                            setImageSignals(null);
+                            setGeneratedPrompt(null);
+                            setOriginalPrompt(null);
+                            setPreviousPromptBeforeImprove(null);
+                            setAnalysis(null);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                        />
+
+                        <AnalysisPanel analysis={analysis} />
+                      </>
+                    ) : null}
+                  </section>
                 )}
-
-                <button
-                  id="generate-prompt-submit"
-                  type="button"
-                  disabled={isLoading || !selectedImage}
-                  onClick={handleGeneratePrompt}
-                  className={`w-full sm:w-auto min-w-[260px] px-8 py-3.5 rounded-2xl font-bold text-sm sm:text-base flex items-center justify-center gap-2.5 transition-all shadow-md ${
-                    isLoading || !selectedImage
-                      ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed shadow-none'
-                      : 'bg-neutral-900 hover:bg-neutral-800 text-white hover:scale-[1.01] active:scale-[0.99]'
-                  }`}
-                >
-                  {isLoading ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin text-neutral-400" />
-                      <span>{loadingStep || 'Analyzing Image...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                      <span>Generate Prompt</span>
-                      <ArrowRight className="w-4 h-4 ml-1 opacity-70" />
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Results Section */}
-            {generatedPrompt && analysis && (
-              <div id="results-section" className="mt-10 sm:mt-12 space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
-                {/* Prompt Result Box */}
-                <PromptResult
-                  prompt={generatedPrompt}
-                  negativePrompt={negativePrompt}
-                  mode={promptMode}
-                  targetEngine={targetEngine}
-                  detailLevel={detailLevel}
-                  detectedStyle={detectedStyle}
-                  aspectRatio={aspectRatio}
-                  modelUsed={modelUsed}
-                  isImproving={isImproving}
-                  onImprovePrompt={handleImprovePrompt}
-                  onRegenerate={handleGeneratePrompt}
-                  onNewImage={() => {
-                    setSelectedImage(null);
-                    setImageInfo(null);
-                    setGeneratedPrompt(null);
-                    setAnalysis(null);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                />
-
-                {/* Technical Deconstruction Panel */}
-                <AnalysisPanel analysis={analysis} />
               </div>
             )}
-          </div>
-        )}
           </>
         )}
       </main>
 
-      {/* History Drawer Modal (Cloud-Synced with Supabase) */}
+      {/* History Drawer Modal */}
       <HistoryModal
         isOpen={isHistoryOpen}
         onClose={() => setIsHistoryOpen(false)}
@@ -736,82 +881,45 @@ export default function App() {
         initialMode={authModalMode}
       />
 
-      {/* Minimal Footer with Semantic Internal Links */}
-      <footer id="app-footer" className="mt-auto border-t border-neutral-200 bg-white/70 py-6">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-500">
+      {/* Quiet Editorial Footer */}
+      <footer
+        id="app-footer"
+        className="mt-auto border-t border-zinc-200/80 dark:border-zinc-800/80 py-7"
+      >
+        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
           <div className="flex items-center gap-2">
-            <span className="font-bold text-neutral-800">RePrompt</span>
-            <span>•</span>
-            <span>Image to Prompt Generator</span>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">RePrompt</span>
+            <span aria-hidden="true">·</span>
+            <span>Zero-storage visual prompt studio</span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-4">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('generator');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="hover:text-neutral-900 transition-colors"
-            >
-              Image to Prompt
-            </a>
-            <a
-              href="/video-to-prompt"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('video_generator');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="hover:text-neutral-900 transition-colors"
-            >
-              Video to Prompt
-            </a>
-            <a
-              href="/about"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('about');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="hover:text-neutral-900 transition-colors"
-            >
-              About
-            </a>
-            <a
-              href="/privacy"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('privacy');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="hover:text-neutral-900 transition-colors"
-            >
-              Privacy Policy
-            </a>
-            <a
-              href="/terms"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('terms');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="hover:text-neutral-900 transition-colors"
-            >
-              Terms of Use
-            </a>
-            <a
-              href="/contact"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('contact');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="hover:text-neutral-900 transition-colors"
-            >
-              Contact
-            </a>
+          <div className="flex flex-wrap items-center justify-center gap-5">
+            {(['generator', 'video_generator', 'about', 'privacy', 'terms', 'contact'] as PageRoute[]).map(
+              (route) => {
+                const labels: Record<PageRoute, string> = {
+                  generator: 'Image to Prompt',
+                  video_generator: 'Video to Prompt',
+                  about: 'About',
+                  privacy: 'Privacy',
+                  terms: 'Terms',
+                  contact: 'Contact',
+                };
+                return (
+                  <a
+                    key={route}
+                    href={PAGE_METADATA[route].path}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateTo(route);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="hover:text-zinc-950 dark:hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    {labels[route]}
+                  </a>
+                );
+              }
+            )}
           </div>
         </div>
       </footer>
